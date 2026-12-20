@@ -1,3 +1,4 @@
+import { HudTabBar } from '@/components/hud';
 import { Platform, StyleSheet, View } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
@@ -33,6 +34,7 @@ function ClassicTabLayout() {
 
   return (
     <Tabs
+      tabBar={(props) => <HudTabBar {...props} />}
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: colors.cyan,
