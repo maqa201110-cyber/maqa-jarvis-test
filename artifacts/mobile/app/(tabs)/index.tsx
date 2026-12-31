@@ -30,6 +30,8 @@ import {
   type ChatMessage,
 } from '@/services/db';
 import { runAssistantCommand } from '@/services/assistant/commands';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { runExperimentalTask } from '@/services/agentLoop';
 import {
   generate,
   getVisibleAssistantText,
@@ -427,6 +429,8 @@ export default function AssistantScreen() {
   const [profile, setProfile] = useState<DeviceProfile | null>(null);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
+  const [taskStatus, setTaskStatus] = useState<string | null>(null);
+  const taskStopRef = useRef(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [continueMessageId, setContinueMessageId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -691,9 +695,39 @@ export default function AssistantScreen() {
       const userMessage = await createMessage('user', content);
       setMessages((current) => [...current, userMessage]);
 
+      if (/^g[oö]rev\s*:/i.test(content)) {
+        const enabled = (await AsyncStorage.getItem('jarvisExperimentalTasksEnabled')) === 'true';
+        if (!enabled) {
+          const message = 'Deneysel görev modu kapalı. Modeller sekmesinden açabilirsin.';
+          const assistantMessage = await createMessage('assistant', message);
+          setMessages((current) => [...current, assistantMessage]);
+          return;
+        }
+        taskStopRef.current = false;
+        setTaskStatus('Görev hazırlanıyor…');
+        const result = await runExperimentalTask(content.replace(/^g[oö]rev\s*:/i, '').trim(), {
+          onStep: (step) => setTaskStatus(`Adım ${step.index}/${step.total}: ${step.description}`),
+          isStopped: () => taskStopRef.current,
+          confirmRisk: (target) => new Promise((resolve) => Alert.alert('İşlem onayı', `Şuna dokunayım mı: ${target}?`, [
+            { text: 'Vazgeç', style: 'cancel', onPress: () => resolve(false) },
+            { text: 'Onayla', onPress: () => resolve(true) },
+          ])),
+        });
+        setTaskStatus(null);
+        const assistantMessage = await createMessage('assistant', result);
+        setMessages((current) => [...current, assistantMessage]);
+        void speakCompletedReply(result);
+        return;
+      }
+
       const reply = await runAssistantCommand(content);
       if (reply !== null) {
-        const assistantMessage = await createMessage('assistant', reply);
+        const isOneShotScreenRead = /^(ekrani oku|ekranda ne var|ekrani ozetle)$/i.test(
+          content.trim().toLocaleLowerCase('tr-TR').replace(/[çğıöşü]/g, (character) => ({ ç: 'c', ğ: 'g', ı: 'i', ö: 'o', ş: 's', ü: 'u' }[character] ?? character)),
+        );
+        const assistantMessage: ChatMessage = isOneShotScreenRead
+          ? { id: `volatile-${Date.now().toString(36)}`, role: 'assistant', content: reply, createdAt: new Date().toISOString() }
+          : await createMessage('assistant', reply);
         setMessages((current) => [...current, assistantMessage]);
         void speakCompletedReply(reply);
         await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -956,6 +990,14 @@ export default function AssistantScreen() {
         </View>
       ) : null}
 
+      {taskStatus ? (
+        <View style={{ marginHorizontal: 16, marginBottom: 8, padding: 10, borderRadius: 10, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.cyanDim, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <Text style={{ color: colors.foreground, flex: 1, fontSize: 12 }}>{taskStatus}</Text>
+          <Pressable onPress={() => { taskStopRef.current = true; setTaskStatus('Durduruluyor…'); }} style={{ backgroundColor: colors.destructive, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8 }}>
+            <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: 12 }}>DURDUR</Text>
+          </Pressable>
+        </View>
+      ) : null}
       <View style={[styles.composerDock, { paddingBottom: contentBottom }]}>
         <View
           style={[

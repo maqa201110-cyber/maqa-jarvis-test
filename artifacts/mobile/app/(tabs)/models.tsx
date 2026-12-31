@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import {
   ActivityIndicator,
+  AppState,
+  Switch,
   Alert,
   Platform,
   Pressable,
@@ -12,6 +14,9 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
+import { useFocusEffect } from 'expo-router';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { isNativeModuleAvailable, isServiceEnabled, openAccessibilitySettings, openAppDetails } from '@/modules/jarvis-accessibility';
 import { useColors } from '@/hooks/useColors';
 import { useModelRuntime } from '@/services/models/model-context';
 import {
@@ -311,6 +316,28 @@ export default function ModelManagerScreen() {
   const [whisperError, setWhisperError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [accessibilityEnabled, setAccessibilityEnabled] = useState(false);
+  const [serviceEnabled, setServiceEnabled] = useState(false);
+  const [experimentalTasksEnabled, setExperimentalTasksEnabled] = useState(false);
+  const nativeAccessibilityAvailable = Platform.OS === 'android' && isNativeModuleAvailable();
+
+  const refreshAccessibility = useCallback(async () => {
+    setServiceEnabled(isServiceEnabled());
+    setAccessibilityEnabled((await AsyncStorage.getItem('jarvisAccessibilityReadingEnabled')) === 'true');
+    setExperimentalTasksEnabled((await AsyncStorage.getItem('jarvisExperimentalTasksEnabled')) === 'true');
+  }, []);
+
+  useFocusEffect(useCallback(() => {
+    void refreshAccessibility();
+    return undefined;
+  }, [refreshAccessibility]));
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refreshAccessibility();
+    });
+    return () => subscription.remove();
+  }, [refreshAccessibility]);
 
   const refresh = async () => {
     const [device, savedSelection, whisperPath] = await Promise.all([
@@ -590,6 +617,36 @@ export default function ModelManagerScreen() {
         <Text style={[styles.hardwareFootnote, { color: colors.mutedForeground }]}>
           RAM toplam kapasitedir; işletim sistemi uygulamaya ayrılan anlık belleği paylaşmaz.
         </Text>
+      </View>
+
+      <View style={[styles.hardwareCard, { backgroundColor: colors.card, borderColor: colors.border, marginTop: 14 }]}>
+        <View style={styles.deviceHeadline}>
+          <Text style={[styles.deviceName, { color: colors.foreground }]}>Erişilebilirlik</Text>
+          <Text style={[styles.deviceOS, { color: serviceEnabled ? colors.success : colors.mutedForeground }]}>{nativeAccessibilityAvailable ? (serviceEnabled ? 'Açık' : 'Kapalı') : 'Native derleme gerekir'}</Text>
+        </View>
+        {!nativeAccessibilityAvailable ? (
+          <Text style={[styles.hardwareFootnote, { color: colors.mutedForeground }]}>Erişilebilirlik hizmeti için Android native derleme gerekir.</Text>
+        ) : serviceEnabled ? (
+          <Text style={[styles.hardwareFootnote, { color: colors.mutedForeground }]}>Sadece komut verdiğinde ekranı okur. Parola alanlarını okumaz. Hiçbir şeyi kaydetmez, internete göndermez.</Text>
+        ) : (
+          <View style={{ gap: 10, marginTop: 10 }}>
+            <Text style={[styles.hardwareFootnote, { color: colors.mutedForeground }]}>1. Kısıtlı ayarlara izin ver. Uygulama bilgisini açıp sağ üst menüden izin ver.</Text>
+            <Pressable onPress={openAppDetails} style={[styles.downloadButton, { borderColor: colors.cyanDim }]}><Text style={[styles.downloadText, { color: colors.cyan }]}>Uygulama bilgisini aç</Text></Pressable>
+            <Text style={[styles.hardwareFootnote, { color: colors.mutedForeground }]}>2. Erişilebilirlik ayarlarını aç. Listede Jarvis'i bulup etkinleştir.</Text>
+            <Pressable onPress={openAccessibilitySettings} style={[styles.downloadButton, { borderColor: colors.cyanDim }]}><Text style={[styles.downloadText, { color: colors.cyan }]}>Erişilebilirliği aç</Text></Pressable>
+          </View>
+        )}
+        <View style={[styles.modelActions, { marginTop: 14 }]}>
+          <Text style={[styles.downloadText, { color: colors.foreground }]}>Ekran okumayı aç</Text>
+          <Switch value={accessibilityEnabled} onValueChange={async (value) => { await AsyncStorage.setItem('jarvisAccessibilityReadingEnabled', value ? 'true' : 'false'); setAccessibilityEnabled(value); }} disabled={!nativeAccessibilityAvailable} />
+        </View>
+        <View style={[styles.modelActions, { marginTop: 10 }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.downloadText, { color: colors.foreground }]}>Deneysel görev modu</Text>
+            <Text style={[styles.hardwareFootnote, { color: colors.mutedForeground }]}>0.8B ve 2B model bunu güvenilir yapamayabilir, 4B ve üstü önerilir.</Text>
+          </View>
+          <Switch value={experimentalTasksEnabled} onValueChange={async (value) => { await AsyncStorage.setItem('jarvisExperimentalTasksEnabled', value ? 'true' : 'false'); setExperimentalTasksEnabled(value); }} disabled={!nativeAccessibilityAvailable || !serviceEnabled || !accessibilityEnabled} />
+        </View>
       </View>
 
       <View style={styles.sectionHeader}>

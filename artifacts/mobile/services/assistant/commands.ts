@@ -3,6 +3,11 @@ import * as Notifications from 'expo-notifications';
 import * as IntentLauncher from 'expo-intent-launcher';
 import * as Linking from 'expo-linking';
 import { Platform } from 'react-native';
+import { isServiceEnabled, readScreen, performAction, tapByText, typeText, takeScreenshot } from '@/modules/jarvis-accessibility';
+import * as Speech from 'expo-speech';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Alert } from 'react-native';
+import { generate } from '@/services/llm';
 import { readDeviceProfile } from '@/services/device/system';
 import {
   createNote,
@@ -316,6 +321,67 @@ function helpText(): string {
   ].join('\n');
 }
 
+const ACCESSIBILITY_ENABLED_KEY = 'jarvisAccessibilityReadingEnabled';
+const RISKY_TARGET = /\b(gonder|ode|satın al|satin al|sil|onayla|kaldir|kaldır|paylas|paylaş|transfer)\b/i;
+
+async function accessibilityReady(): Promise<boolean> {
+  return Platform.OS === 'android' && isServiceEnabled() && (await AsyncStorage.getItem(ACCESSIBILITY_ENABLED_KEY)) === 'true';
+}
+
+async function runAccessibilityCommand(input: string, normalized: string): Promise<string | null> {
+  const readMatch = /^(ekrani oku|ekranda ne var|ekrani ozetle)$/.test(normalized);
+  const actionMatch = /^(geri git|ana ekrana don|son uygulamalar|bildirimleri ac|hizli ayarlari ac|asagi kaydir|yukari kaydir|sola kaydir|saga kaydir|ekran goruntusu al)$/.test(normalized);
+  const tapMatch = /^(.+?)['’]?ya dokun$/.exec(normalized);
+  const typeMatch = /^yaz\s*:\s*(.+)$/i.exec(input);
+  if (!readMatch && !actionMatch && !tapMatch && !typeMatch) return null;
+  if (!(await accessibilityReady())) return 'Erişilebilirlik kapalı, Modeller sekmesinden aç.';
+
+  if (readMatch) {
+    const result = readScreen();
+    if (result.blocked || result.message === 'Bu uygulamada kapalı.') return 'Bu uygulamada kapalı.';
+    if (!result.implemented || !result.text) return result.message;
+    if (normalized === 'ekrani ozetle') {
+      try {
+        const summary = await generate([], `Sadece verilen ekran metnini 3 cümlede özetle. Başka bilgi ekleme.\n\n${result.text}\n/no_think`, () => {});
+        return summary.text.trim() || 'Ekran özeti oluşturulamadı.';
+      } catch {
+        return `Model yüklenmedi. Ekrandaki metin (geçici):\n${result.text}`;
+      }
+    }
+    Speech.speak(result.text, { language: 'tr-TR', rate: 0.95 });
+    return result.text;
+  }
+  if (typeMatch?.[1]) {
+    const result = typeText(typeMatch[1]);
+    return result.message;
+  }
+  if (tapMatch?.[1]) {
+    const target = tapMatch[1].trim();
+    if (RISKY_TARGET.test(target)) {
+      const approved = await new Promise<boolean>((resolve) => Alert.alert('İşlem onayı', `Şuna dokunayım mı: ${target}?`, [
+        { text: 'Vazgeç', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Onayla', onPress: () => resolve(true) },
+      ]));
+      if (!approved) return 'İşlem iptal edildi.';
+    }
+    return tapByText(target).message;
+  }
+  if (actionMatch) {
+    const action = ({
+      'geri git': 'back', 'ana ekrana don': 'home', 'son uygulamalar': 'recents',
+      'bildirimleri ac': 'notifications', 'hizli ayarlari ac': 'quick_settings',
+      'asagi kaydir': 'scroll_down', 'yukari kaydir': 'scroll_up',
+      'sola kaydir': 'scroll_left', 'saga kaydir': 'scroll_right',
+    } as Record<string, string>)[normalized];
+    if (normalized === 'ekran goruntusu al') {
+      const result = await takeScreenshot();
+      return result.message + (result.path ? `\nGeçici dosya: ${result.path}` : '');
+    }
+    return action ? performAction(action).message : null;
+  }
+  return null;
+}
+
 export async function runAssistantCommand(rawInput: string): Promise<string | null> {
   const input = rawInput.trim();
   const normalized = normalizeTurkishCommand(input);
@@ -323,6 +389,9 @@ export async function runAssistantCommand(rawInput: string): Promise<string | nu
 
   try {
     if (isHelpCommand(normalized)) return helpText();
+
+    const accessibilityReply = await runAccessibilityCommand(input, normalized);
+    if (accessibilityReply !== null) return accessibilityReply;
 
     const deleteNoteMatch = /^notu\s+sil\s+(\d+)$/.exec(normalized);
     if (deleteNoteMatch) {
